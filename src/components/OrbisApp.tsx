@@ -44,6 +44,7 @@ export function OrbisApp({
 
   useEffect(() => {
     if (!isLoaded) return;
+    useOrbisStore.setState({ expectsCloudSync: Boolean(userId) });
 
     // If user just signed out, clear cached local entries so accounts never mix
     if (!userId) {
@@ -65,7 +66,8 @@ export function OrbisApp({
     const syncCloud = async () => {
       try {
         const res = await fetch("/api/diary", { cache: "no-store" });
-        if (!res.ok) return;
+        if (syncedUserRef.current !== userId) return;
+        if (!res.ok) throw new Error("Could not load cloud diary");
         const cloud = (await res.json()) as {
           entries: DiaryEntry[];
           region: string;
@@ -79,24 +81,26 @@ export function OrbisApp({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ bulkEntries: localEntries }),
           });
-          if (upRes.ok) {
-            const merged = (await upRes.json()) as { entries: DiaryEntry[] };
-            hydrate({
-              entries: merged.entries,
-              cosmosNodes: initialCosmos,
-              region: cloud.region || initialRegion,
-              replace: true,
-            });
-            toast.success(
-              `Synced ${localEntries.length} local ${
-                localEntries.length === 1 ? "title" : "titles"
-              } to your cloud account`,
-            );
-            return;
-          }
+          if (syncedUserRef.current !== userId) return;
+          if (!upRes.ok) throw new Error("Could not upload local diary");
+          const merged = (await upRes.json()) as { entries: DiaryEntry[] };
+          if (syncedUserRef.current !== userId) return;
+          hydrate({
+            entries: merged.entries,
+            cosmosNodes: initialCosmos,
+            region: cloud.region || initialRegion,
+            replace: true,
+          });
+          toast.success(
+            `Synced ${localEntries.length} local ${
+              localEntries.length === 1 ? "title" : "titles"
+            } to your cloud account`,
+          );
+          return;
         }
 
         // Otherwise, Neon Postgres is the single source of truth across PC & Phone
+        if (syncedUserRef.current !== userId) return;
         hydrate({
           entries: cloud.entries,
           cosmosNodes: initialCosmos,
@@ -104,7 +108,11 @@ export function OrbisApp({
           replace: true,
         });
       } catch {
-        // offline fallback
+        if (syncedUserRef.current === userId) {
+          toast.warning("Cloud diary sync failed", {
+            description: "Entries on this device were kept.",
+          });
+        }
       } finally {
         if (
           useOrbisStore.getState().entries.some((e) => e.status === "watchlist")

@@ -39,6 +39,7 @@ interface OrbisState {
   ottRadarOpen: boolean;
   ottItems: OttRadarItem[];
   ottLoading: boolean;
+  expectsCloudSync: boolean;
   commandOpen: boolean;
   randomizerOpen: boolean;
   randomizerTab: RandomizerTab;
@@ -132,6 +133,19 @@ function mergeCosmosWithEntries(
   return Array.from(result.values()).slice(0, 144);
 }
 
+async function syncDiaryChange(url: string, init: RequestInit, expectsCloudSync: boolean) {
+  try {
+    const response = await fetch(url, init);
+    // Guests use the local diary. The endpoint requires an account for writes.
+    if (response.ok || (response.status === 401 && !expectsCloudSync)) return;
+  } catch {
+    // Keep the local change when the network is unavailable.
+  }
+  toast.warning("Cloud sync failed", {
+    description: "This change was applied on this device only.",
+  });
+}
+
 export const useOrbisStore = create<OrbisState>()(
   persist(
     (set, get) => ({
@@ -147,6 +161,7 @@ export const useOrbisStore = create<OrbisState>()(
       ottRadarOpen: false,
       ottItems: [],
       ottLoading: false,
+      expectsCloudSync: false,
       commandOpen: false,
       randomizerOpen: false,
       randomizerTab: "spin",
@@ -281,21 +296,13 @@ export const useOrbisStore = create<OrbisState>()(
           };
         });
 
-        try {
-          await fetch("/api/diary", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ entry }),
-          });
-          // If newly added to watchlist, scan OTT Radar in background
-          if (
-            entry.status === "watchlist" &&
-            prevExisting?.status !== "watchlist"
-          ) {
-            void get().fetchOttRadar();
-          }
-        } catch {
-          // offline fallback
+        await syncDiaryChange("/api/diary", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entry }),
+        }, get().expectsCloudSync);
+        if (entry.status === "watchlist" && prevExisting?.status !== "watchlist") {
+          void get().fetchOttRadar();
         }
 
         if (!silent) {
@@ -339,9 +346,9 @@ export const useOrbisStore = create<OrbisState>()(
           };
         });
 
-        void fetch(`/api/diary?key=${encodeURIComponent(key)}`, {
+        void syncDiaryChange(`/api/diary?key=${encodeURIComponent(key)}`, {
           method: "DELETE",
-        }).catch(() => {});
+        }, get().expectsCloudSync);
 
         if (removed) {
           toast(`Removed "${removed.title}"`, {
@@ -387,11 +394,11 @@ export const useOrbisStore = create<OrbisState>()(
       updateRegion: async (region) => {
         const clean = region.toUpperCase();
         set({ region: clean });
-        void fetch("/api/diary", {
+        void syncDiaryChange("/api/diary", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ region: clean }),
-        }).catch(() => {});
+        }, get().expectsCloudSync);
         toast.success(`Streaming region set to ${clean}`);
         void get().fetchOttRadar();
       },
